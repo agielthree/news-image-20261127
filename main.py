@@ -1,211 +1,301 @@
 #!/usr/bin/env python3
-"""news-image-20261127: draw a one-page newspaper poster summing up the
-world news of Friday 27 November 2026 as a single 1024x1024 PNG.
+"""The World in One Day -- 27 November 2026.
 
-Stdlib + Pillow only. No network. Fully deterministic: fixed strings, fixed
-layout, no timestamps, no randomness.
+Pure standard-library news poster renderer. No Pillow, no system fonts,
+no network, no external files. Text is drawn with a hand-built 5x7 stroke
+font and the PNG is encoded by hand (struct + zlib).
+
+Run:  python3 -P -s main.py
+Output: entry.png (1024x1024 RGB) in MAKEFUN_OUTPUT_DIR if set, else cwd.
 """
 
 import os
+import struct
 import sys
+import zlib
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from PIL import Image, ImageDraw, ImageFont
-
 W, H = 1024, 1024
-PAPER = (251, 247, 238)
-INK = (17, 17, 17)
-RED = (176, 30, 30)
-GREY = (90, 86, 78)
-RULE = (17, 17, 17)
 
-FONT_DIR = "/usr/share/fonts/truetype/dejavu"
-SERIF_BOLD = os.path.join(FONT_DIR, "DejaVuSerif-Bold.ttf")
-SERIF = os.path.join(FONT_DIR, "DejaVuSerif.ttf")
-SANS = os.path.join(FONT_DIR, "DejaVuSans.ttf")
-SANS_BOLD = os.path.join(FONT_DIR, "DejaVuSans-Bold.ttf")
+# ---------------------------------------------------------------- palette
+PAPER = (244, 239, 230)
+INK = (26, 26, 26)
+RED = (178, 38, 30)
+NAVY = (31, 58, 95)
+GREY = (110, 105, 96)
+LINE = (200, 192, 178)
+LEAD_BG = (255, 255, 255)
+BOX_BG = (255, 255, 255)
+
+# ---------------------------------------------------------------- 5x7 font
+# Each glyph: 7 rows of 5 chars, '#' = ink, '.' = empty.
+_G = {
+    'A': (" .###. ", "#...#", "#...#", "#####", "#...#", "#...#", "#...#"),
+    'B': ("####.", "#...#", "#...#", "####.", "#...#", "#...#", "####."),
+    'C': (".####", "#....", "#....", "#....", "#....", "#....", ".####"),
+    'D': ("####.", "#...#", "#...#", "#...#", "#...#", "#...#", "####."),
+    'E': ("#####", "#....", "#....", "####.", "#....", "#....", "#####"),
+    'F': ("#####", "#....", "#....", "####.", "#....", "#....", "#...."),
+    'G': (".####", "#....", "#....", "#.###", "#...#", "#...#", ".###."),
+    'H': ("#...#", "#...#", "#...#", "#####", "#...#", "#...#", "#...#"),
+    'I': ("#####", "..#..", "..#..", "..#..", "..#..", "..#..", "#####"),
+    'J': ("..###", "...#.", "...#.", "...#.", "...#.", "#..#.", ".##.."),
+    'K': ("#...#", "#..#.", "#.#..", "##...", "#.#..", "#..#.", "#...#"),
+    'L': ("#....", "#....", "#....", "#....", "#....", "#....", "#####"),
+    'M': ("#...#", "##.##", "#.#.#", "#.#.#", "#...#", "#...#", "#...#"),
+    'N': ("#...#", "##..#", "#.#.#", "#..##", "#...#", "#...#", "#...#"),
+    'O': (".###.", "#...#", "#...#", "#...#", "#...#", "#...#", ".###."),
+    'P': ("####.", "#...#", "#...#", "####.", "#....", "#....", "#...."),
+    'Q': (".###.", "#...#", "#...#", "#...#", "#.#.#", "#..#.", ".##.#"),
+    'R': ("####.", "#...#", "#...#", "####.", "#.#..", "#..#.", "#...#"),
+    'S': (".####", "#....", "#....", ".###.", "....#", "....#", "####."),
+    'T': ("#####", "..#..", "..#..", "..#..", "..#..", "..#..", "..#.."),
+    'U': ("#...#", "#...#", "#...#", "#...#", "#...#", "#...#", ".###."),
+    'V': ("#...#", "#...#", "#...#", "#...#", "#...#", ".#.#.", "..#.."),
+    'W': ("#...#", "#...#", "#...#", "#.#.#", "#.#.#", "##.##", "#...#"),
+    'X': ("#...#", "#...#", ".#.#.", "..#..", ".#.#.", "#...#", "#...#"),
+    'Y': ("#...#", "#...#", ".#.#.", "..#..", "..#..", "..#..", "..#.."),
+    'Z': ("#####", "....#", "...#.", "..#..", ".#...", "#....", "#####"),
+    '0': (".###.", "#..##", "#.#.#", "##..#", "#...#", "#...#", ".###."),
+    '1': ("..#..", ".##..", "..#..", "..#..", "..#..", "..#..", ".###."),
+    '2': (".###.", "#...#", "....#", "...#.", "..#..", ".#...", "#####"),
+    '3': ("####.", "....#", "....#", ".###.", "....#", "....#", "####."),
+    '4': ("...#.", "..##.", ".#.#.", "#..#.", "#####", "...#.", "...#."),
+    '5': ("#####", "#....", "####.", "....#", "....#", "#...#", ".###."),
+    '6': (".###.", "#....", "#....", "####.", "#...#", "#...#", ".###."),
+    '7': ("#####", "....#", "...#.", "...#.", "..#..", "..#..", "..#.."),
+    '8': (".###.", "#...#", "#...#", ".###.", "#...#", "#...#", ".###."),
+    '9': (".###.", "#...#", "#...#", ".####", "....#", "....#", ".###."),
+    ' ': (".....", ".....", ".....", ".....", ".....", ".....", "....."),
+    '.': (".....", ".....", ".....", ".....", ".....", ".##..", ".##.."),
+    ',': (".....", ".....", ".....", ".....", ".##..", ".##..", ".#..."),
+    ':': (".....", ".##..", ".##..", ".....", ".##..", ".##..", "....."),
+    ';': (".....", ".##..", ".##..", ".....", ".##..", ".##..", ".#..."),
+    '!': ("..#..", "..#..", "..#..", "..#..", "..#..", ".....", "..#.."),
+    '?': (".###.", "#...#", "....#", "...#.", "..#..", ".....", "..#.."),
+    "'": ("..#..", "..#..", ".....", ".....", ".....", ".....", "....."),
+    '"': (".#.#.", ".#.#.", ".....", ".....", ".....", ".....", "....."),
+    '-': (".....", ".....", ".....", ".###.", ".....", ".....", "....."),
+    '(': ("...#.", "..#..", ".#...", ".#...", ".#...", "..#..", "...#."),
+    ')': (".#...", "..#..", "...#.", "...#.", "...#.", "..#..", ".#..."),
+    '/': ("....#", "....#", "...#.", "..#..", ".#...", "#....", "#...."),
+    '%': ("#...#", "#..#.", "...#.", "..#..", ".#...", "#..#.", "#...#"),
+    '&': (".###.", "#...#", "#...#", ".#.#.", "#.#..", "#..#.", ".##.#"),
+    '+': (".....", "..#..", "..#..", ".###.", "..#..", "..#..", "....."),
+    '=': (".....", ".....", ".###.", ".....", ".###.", ".....", "....."),
+}
+# Normalise: strip the accidental leading/trailing spaces in a few rows.
+FONT = {}
+for _ch, _rows in _G.items():
+    FONT[_ch] = tuple(r.strip()[:5].ljust(5, '.') for r in _rows)
 
 
-def font(path, size):
-    try:
-        return ImageFont.truetype(path, size)
-    except OSError:
-        return ImageFont.load_default()
+def glyph(ch):
+    return FONT.get(ch, FONT[' '])
 
 
-def wrap(draw, text, fnt, max_w):
-    """Greedy word wrap; returns a list of lines that fit max_w."""
+def text_width(text, scale):
+    return len(text) * 6 * scale - scale
+
+
+def wrap(text, max_chars):
+    """Greedy word wrap, returns list of lines, each <= max_chars."""
     lines = []
-    for para in text.split("\n"):
-        words = para.split()
-        if not words:
-            lines.append("")
-            continue
-        cur = words[0]
-        for word in words[1:]:
-            trial = cur + " " + word
-            if draw.textlength(trial, font=fnt) <= max_w:
-                cur = trial
+    for para in text.split('\n'):
+        words = para.split(' ')
+        cur = ''
+        for w in words:
+            if not cur:
+                cur = w
+            elif len(cur) + 1 + len(w) <= max_chars:
+                cur += ' ' + w
             else:
                 lines.append(cur)
-                cur = word
-        lines.append(cur)
+                cur = w
+        if cur:
+            lines.append(cur)
     return lines
 
 
-def fit_lines(draw, text, path, start_size, max_w, max_lines, min_size=12):
-    """Largest font size (<= start_size) whose wrap fits in max_lines."""
-    size = start_size
-    while size > min_size:
-        fnt = font(path, size)
-        lines = wrap(draw, text, fnt, max_w)
-        if len(lines) <= max_lines:
-            return fnt, lines
-        size -= 1
-    fnt = font(path, min_size)
-    return fnt, wrap(draw, text, fnt, max_w)
+# ---------------------------------------------------------------- canvas
+class Canvas:
+    def __init__(self, w, h, bg):
+        self.w, self.h = w, h
+        self.px = bytearray(bg) * (w * h)
+
+    def _clip(self, x0, y0, x1, y1):
+        return (max(0, x0), max(0, y0), min(self.w, x1), min(self.h, y1))
+
+    def fill_rect(self, x, y, w, h, color, clip=None):
+        x0, y0, x1, y1 = self._clip(x, y, x + w, y + h)
+        if clip is not None:
+            cx0, cy0, cx1, cy1 = clip
+            x0, y0 = max(x0, cx0), max(y0, cy0)
+            x1, y1 = min(x1, cx1), min(y1, cy1)
+        if x1 <= x0 or y1 <= y0:
+            return
+        r, g, b = color
+        row = bytes((r, g, b)) * (x1 - x0)
+        for yy in range(y0, y1):
+            off = (yy * self.w + x0) * 3
+            self.px[off:off + len(row)] = row
+
+    def rect_border(self, x, y, w, h, color, t=2):
+        self.fill_rect(x, y, w, t, color)
+        self.fill_rect(x, y + h - t, w, t, color)
+        self.fill_rect(x, y, t, h, color)
+        self.fill_rect(x + w - t, y, t, h, color)
+
+    def draw_text(self, x, y, text, scale, color, clip=None):
+        cx = 0
+        for ch in text.upper():
+            rows = glyph(ch)
+            for ry in range(7):
+                row = rows[ry]
+                for rx in range(5):
+                    if row[rx] == '#':
+                        self.fill_rect(
+                            x + cx + rx * scale, y + ry * scale,
+                            scale, scale, color, clip)
+            cx += 6 * scale
+
+    def draw_text_block(self, x, y, lines, scale, color, leading, clip=None):
+        for i, line in enumerate(lines):
+            self.draw_text(x, y + i * (7 * scale + leading), line,
+                           scale, color, clip)
 
 
-def draw_lines(draw, x, y, lines, fnt, fill, leading):
-    for line in lines:
-        draw.text((x, y), line, font=fnt, fill=fill)
-        y += leading
-    return y
+# ---------------------------------------------------------------- content
+TITLE = "THE WORLD IN ONE DAY"
+DATE = "27 NOVEMBER 2026"
+
+LEAD = {
+    'kicker': "LEAD",
+    'headline': "DRONE STRIKE HITS KUWAIT",
+    'body': ("Drone strike hits Kuwait. Two Italian Rheinmetall technicians "
+             "killed, two wounded. Tehran denies involvement."),
+}
+
+STORIES = [
+    ("THANKSGIVING STORM BLACKOUT",
+     "Thanksgiving storm knocks out power for nearly 1 million customers "
+     "across the US. Macy's parade delayed."),
+    ("ZELENSKYY WARNS OF ENERGY STRIKE",
+     "Zelenskyy warns of a massive Russian strike on the energy grid. "
+     "Trump urges Putin to pull back."),
+    ("13 NIGER SOLDIERS KILLED",
+     "Thirteen Niger soldiers killed in an attack at Sanam near the Mali "
+     "border. Twenty wounded."),
+    ("NEW ZEALAND DEADLOCK",
+     "New Zealand election deadlocks at 65 of 130 seats, one short of a "
+     "majority. The 7-seat Opportunity Party decides."),
+    ("EBOLA PASSES 12,021 CASES",
+     "Ebola in Congo passes 12,021 confirmed cases, with 5,904 deaths."),
+]
 
 
-def rule(draw, x, y, w, thickness, fill=RULE):
-    draw.rectangle([x, y, x + w, y + thickness], fill=fill)
-    return y + thickness
+def render():
+    c = Canvas(W, H, PAPER)
+
+    # ---- header
+    ts = 5
+    tw = text_width(TITLE, ts)
+    c.draw_text((W - tw) // 2, 40, TITLE, ts, INK)
+    ds = 2
+    dw = text_width(DATE, ds)
+    c.draw_text((W - dw) // 2, 40 + 7 * ts + 16, DATE, ds, RED)
+    c.fill_rect(32, 116, W - 64, 4, RED)
+
+    # ---- lead box
+    lx, ly, lw, lh = 32, 140, W - 64, 290
+    c.fill_rect(lx, ly, lw, lh, LEAD_BG)
+    c.rect_border(lx, ly, lw, lh, INK, 3)
+    clip = (lx + 4, ly + 4, lx + lw - 4, ly + lh - 4)
+    px, py = lx + 28, ly + 22
+    c.draw_text(px, py, LEAD['kicker'], 2, RED, clip)
+    py += 7 * 2 + 14
+    hs = 7
+    max_h = (lw - 56) // (6 * hs)
+    hlines = wrap(LEAD['headline'], max_h)
+    c.draw_text_block(px, py, hlines, hs, INK, 8, clip)
+    py += len(hlines) * (7 * hs + 8) + 8
+    c.fill_rect(px, py, 140, 4, RED, clip)
+    py += 4 + 12
+    bs = 3
+    max_b = (lw - 56) // (6 * bs)
+    blines = wrap(LEAD['body'], max_b)
+    c.draw_text_block(px, py, blines, bs, GREY, 6, clip)
+
+    # ---- story grid: row 1 = 2 boxes, row 2 = 3 boxes
+    gap = 16
+    gy1, gh = 446, 232
+    gy2 = gy1 + gh + gap
+    boxes = []
+    bw1 = (W - 64 - gap) // 2
+    boxes.append((32, gy1, bw1, gh))
+    boxes.append((32 + bw1 + gap, gy1, bw1, gh))
+    bw2 = (W - 64 - 2 * gap) // 3
+    for i in range(3):
+        boxes.append((32 + i * (bw2 + gap), gy2, bw2, gh))
+
+    for (headline, body), (bx, by, bw, bh) in zip(STORIES, boxes):
+        c.fill_rect(bx, by, bw, bh, BOX_BG)
+        c.rect_border(bx, by, bw, bh, INK, 2)
+        c.fill_rect(bx, by, bw, 6, NAVY)
+        clip = (bx + 3, by + 3, bx + bw - 3, by + bh - 3)
+        px, py = bx + 18, by + 20
+        hs = 3
+        max_h = (bw - 36) // (6 * hs)
+        hlines = wrap(headline, max_h)
+        c.draw_text_block(px, py, hlines, hs, INK, 6, clip)
+        py += len(hlines) * (7 * hs + 6) + 10
+        bs = 2
+        max_b = (bw - 36) // (6 * bs)
+        blines = wrap(body, max_b)
+        c.draw_text_block(px, py, blines, bs, GREY, 6, clip)
+
+    # ---- footer
+    fs = 2
+    foot = "THE WORLD IN ONE DAY - 27 NOVEMBER 2026"
+    fw = text_width(foot, fs)
+    c.draw_text((W - fw) // 2, 962, foot, fs, GREY)
+    c.fill_rect(32, 948, W - 64, 2, LINE)
+
+    return c
 
 
-def story(draw, x, y, w, kicker, headline, body, head_size, body_size,
-          max_head_lines=3):
-    fnt_kick = font(SANS_BOLD, 17 if w < 400 else 18)
-    draw.text((x, y), kicker, font=fnt_kick, fill=RED)
-    y += 26 if w < 400 else 28
-    fnt_head, head_lines = fit_lines(draw, headline, SERIF_BOLD, head_size,
-                                     w, max_head_lines)
-    y = draw_lines(draw, x, y, head_lines, fnt_head, INK,
-                   int(fnt_head.size * 1.08) + 2)
-    y += 6
-    fnt_body = font(SANS, body_size)
-    body_lines = wrap(draw, body, fnt_body, w)
-    y = draw_lines(draw, x, y, body_lines, fnt_body, INK,
-                   int(body_size * 1.32))
-    return y
+# ---------------------------------------------------------------- PNG encode
+def chunk(typ, data):
+    out = struct.pack('>I', len(data)) + typ + data
+    out += struct.pack('>I', zlib.crc32(typ + data) & 0xFFFFFFFF)
+    return out
+
+
+def encode_png(canvas):
+    ihdr = struct.pack('>IIBBBBB', canvas.w, canvas.h, 8, 2, 0, 0, 0)
+    raw = bytearray()
+    stride = canvas.w * 3
+    for y in range(canvas.h):
+        raw.append(0)
+        raw += canvas.px[y * stride:(y + 1) * stride]
+    png = b'\x89PNG\r\n\x1a\n'
+    png += chunk(b'IHDR', ihdr)
+    png += chunk(b'IDAT', zlib.compress(bytes(raw), 9))
+    png += chunk(b'IEND', b'')
+    return png
 
 
 def main():
-    img = Image.new("RGB", (W, H), PAPER)
-    d = ImageDraw.Draw(img)
-    mx = 40
-    cw = W - 2 * mx  # 944
-
-    # ---- Masthead ----
-    fnt_mast = font(SERIF_BOLD, 62)
-    title = "THE WORLD IN ONE DAY"
-    tw = d.textlength(title, font=fnt_mast)
-    d.text(((W - tw) / 2, 30), title, font=fnt_mast, fill=INK)
-
-    fnt_date = font(SANS_BOLD, 19)
-    d.text((mx, 112), "FRIDAY, 27 NOVEMBER 2026", font=fnt_date, fill=INK)
-    right = "SIX STORIES \u2014 ONE PAGE"
-    d.text((W - mx - d.textlength(right, font=fnt_date), 112), right,
-           font=fnt_date, fill=INK)
-    rule(d, mx, 142, cw, 5)
-    rule(d, mx, 151, cw, 1)
-
-    # ---- Lead story ----
-    y = 170
-    fnt_kick = font(SANS_BOLD, 20)
-    d.text((mx, y), "THE LEAD \u2014 MIDDLE EAST", font=fnt_kick, fill=RED)
-    y += 32
-    fnt_lead, lead_lines = fit_lines(
-        d, "DRONE STRIKE KILLS TWO ITALIANS IN KUWAIT",
-        SERIF_BOLD, 56, cw, 2)
-    y = draw_lines(d, mx, y, lead_lines, fnt_lead, INK,
-                   int(fnt_lead.size * 1.06) + 2)
-    y += 10
-    fnt_deck = font(SANS, 22)
-    deck = ("Iranian drones hit a Kuwaiti air-defence station, killing two "
-            "Rheinmetall technicians and wounding two others. Tehran denies "
-            "any role as Gulf states condemn the attack.")
-    deck_lines = wrap(d, deck, fnt_deck, cw)
-    y = draw_lines(d, mx, y, deck_lines, fnt_deck, INK, 30)
-    y += 10
-    fnt_fact = font(SANS_BOLD, 20)
-    d.text((mx, y), "2 KILLED  \u00b7  2 WOUNDED  \u00b7  AIR-DEFENCE STATION HIT",
-           font=fnt_fact, fill=RED)
-    y += 26
-    rule(d, mx, y, cw, 2)
-    y += 14
-
-    # ---- Second row: two stories ----
-    col_w = (cw - 24) // 2
-    y2 = y
-    end1 = story(
-        d, mx, y2, col_w,
-        "UNITED STATES",
-        "THANKSGIVING STORMS CUT POWER TO NEARLY A MILLION",
-        "Fierce winds and heavy rain left almost a million homes and "
-        "businesses dark and forced the rare postponement of New York\u2019s "
-        "Macy\u2019s Thanksgiving Day Parade.",
-        29, 19)
-    end2 = story(
-        d, mx + col_w + 24, y2, col_w,
-        "UKRAINE \u2014 EUROPE",
-        "ZELENSKYY WARNS OF NEW MASS STRIKE AS TRUMP PRESSES PUTIN",
-        "Kyiv says Russia is readying another mass attack on its energy "
-        "grid, as Trump says he urged Putin to pull back from aggression "
-        "across Europe.",
-        29, 19)
-    y = max(end1, end2) + 10
-    rule(d, mx, y, cw, 2)
-    y += 14
-
-    # ---- Third row: three stories ----
-    col3 = (cw - 44) // 3
-    y3 = y
-    end_a = story(
-        d, mx, y3, col3,
-        "AFRICA \u2014 NIGER",
-        "13 NIGER SOLDIERS KILLED IN BORDER ATTACK",
-        "Gunmen stormed a National Guard compound in Sanam, near the Mali "
-        "border. Twenty more soldiers were wounded.",
-        25, 17)
-    end_b = story(
-        d, mx + col3 + 22, y3, col3,
-        "ASIA-PACIFIC",
-        "NEW ZEALAND VOTE ENDS IN DEADLOCK",
-        "Final results leave Luxon\u2019s coalition one seat short, handing "
-        "the centrist Opportunity Party the balance of power.",
-        25, 17)
-    end_c = story(
-        d, mx + 2 * (col3 + 22), y3, col3,
-        "AFRICA \u2014 HEALTH",
-        "CONGO EBOLA CASES PASS 12,000",
-        "Confirmed infections reach 12,021, with 5,904 deaths, as fighting "
-        "disrupts the response to the fastest-growing Ebola outbreak on "
-        "record.",
-        25, 17)
-    y = max(end_a, end_b, end_c) + 12
-
-    # ---- Footer ----
-    rule(d, mx, y, cw, 1)
-    y += 10
-    fnt_src = font(SANS, 15)
-    src = ("Sources: Reuters \u00b7 CNN \u00b7 AP \u00b7 The Wall Street Journal "
-           "\u2014 Friday 27 November 2026")
-    d.text(((W - d.textlength(src, font=fnt_src)) / 2, y), src,
-           font=fnt_src, fill=GREY)
-    if y + 20 > H - 8:
-        raise SystemExit("layout overflow: footer at y=%d" % y)
-
-    out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR", "output")
+    out_dir = os.environ.get('MAKEFUN_OUTPUT_DIR') or os.getcwd()
     os.makedirs(out_dir, exist_ok=True)
-    img.save(os.path.join(out_dir, "entry.png"))
+    png = encode_png(render())
+    path = os.path.join(out_dir, 'entry.png')
+    with open(path, 'wb') as f:
+        f.write(png)
+    print("wrote %s (%d bytes)" % (path, len(png)))
+    return 0
 
 
-if __name__ == "__main__":
-    main()
+if __name__ == '__main__':
+    sys.exit(main())
